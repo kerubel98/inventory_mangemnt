@@ -1,0 +1,19 @@
+# Ignore everything at repository root except the code/ directory
+/*
+!.gitignore
+!/code/
+
+# Dependencies, build outputs, and local secrets inside code/
+node_modules/
+**/node_modules/
+**/dist/
+**/build/
+**/*.tsbuildinfo
+**/.dart_tool/
+**/__pycache__/
+**/.venv/
+**/.env
+**/.env.*
+!**/.env.example
+*.log
+/docs/*
