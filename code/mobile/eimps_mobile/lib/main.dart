@@ -52,6 +52,7 @@ class _EimpsMobileAppState extends State<EimpsMobileApp> {
             ? CashierRegisterScreen(
                 status: _status,
                 merchantCode: 'ADDIS01',
+                apiClient: widget.apiClient,
                 onRegister: () => setState(() => _status = CashierMembershipStatus.pendingActivation),
                 onMerchantApproveDemo: () => setState(() {
                   _status = CashierMembershipStatus.active;

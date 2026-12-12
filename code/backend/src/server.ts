@@ -6,6 +6,7 @@ import { maskPhone } from './shared/ethiopian.ts';
 import { Money } from './shared/money.ts';
 import type { PaymentProvider } from './payment/parsers.ts';
 import type { VerificationChannelType } from './payment/integrations.ts';
+import { ConversionService } from './analytics/traffic_v2.ts';
 import { InsightService } from './operations/operations.ts';
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -519,6 +520,41 @@ export function createHttpHandler(ctx: EimpsContext) {
       if (method === 'GET' && path === '/api/v1/analytics/expiring') {
         const today = url.searchParams.get('today') ?? new Date().toISOString().slice(0, 10);
         sendJson(res, 200, InsightService.evaluateExpiry(ctx.inventory.batches, today));
+        return;
+      }
+
+      // Slice 8: Edge Camera Traffic Analytics & Conversion
+      if (method === 'POST' && path === '/api/v1/traffic/events') {
+        const b = await readJsonBody(req);
+        const key = String(req.headers['idempotency-key'] ?? b.idempotencyKey ?? Date.now());
+        if ('faceImage' in b || 'customerPhone' in b) {
+          sendJson(res, 400, { error: 'PRIVACY_VIOLATION: Faces and PII forbidden in traffic events' });
+          return;
+        }
+        const observedAt = b.observedAt ? new Date(String(b.observedAt)) : new Date();
+        const groupCount = b.groupCount === undefined ? 1 : Number(b.groupCount);
+        if (Number.isNaN(observedAt.getTime()) || !Number.isInteger(groupCount) || groupCount <= 0) {
+          sendJson(res, 400, { error: 'INVALID_TRAFFIC_EVENT_PAYLOAD' });
+          return;
+        }
+        const evt = ctx.peopleCounter.ingest({
+          shopId: String(b.shopId ?? 'shop-bole-01'),
+          cameraId: String(b.cameraId ?? 'cam-door-01'),
+          direction: b.direction === 'out' ? 'out' : 'in',
+          groupCount,
+          observedAt,
+          idempotencyKey: key,
+        });
+        sendJson(res, 201, evt);
+        return;
+      }
+
+      if (method === 'GET' && path === '/api/v1/analytics/traffic') {
+        assertRole(actor, ['MERCHANT', 'MANAGER']);
+        const shopId = url.searchParams.get('shopId') ?? 'shop-bole-01';
+        const events = ctx.peopleCounter.listByShop(shopId);
+        const sales = Array.from(ctx.sales.sales.values()).filter((s) => s.shopId === shopId);
+        sendJson(res, 200, ConversionService.build({ events, sales }));
         return;
       }
 

@@ -151,6 +151,22 @@ export class LedgerService {
     ]);
   }
 
+  /**
+   * Promo Voucher Discount Entry: DR Discounts <-> CR SalesRevenue.
+   */
+  postPromoDiscount(saleId: string, discountAmount: Money): LedgerEntry[] {
+    return this.postBatch([
+      {
+        debitAccount: 'Discounts',
+        creditAccount: 'SalesRevenue',
+        amount: discountAmount,
+        direction: 'OUTFLOW',
+        referenceType: 'PromoVoucher',
+        referenceId: saleId,
+      },
+    ]);
+  }
+
   getAccountNetBalance(account: AccountCode): Money {
     let net = 0;
     for (const e of this.entries) {

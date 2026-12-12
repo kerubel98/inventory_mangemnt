@@ -1,4 +1,4 @@
-import type { CashierRow, IntegrationRow, ItemRow, OrderRow, TabId } from './interfaces.tsx';
+import type { CashierRow, IntegrationRow, ItemRow, OrderRow } from './interfaces.tsx';
 
 export const INITIAL_CASHIERS: CashierRow[] = [
     { cashierUserId: 'cashier-selam', fullName: 'Selamawit Tadesse', phone: '+2519****344', deviceId: 'POS-ANDROID-01', status: 'ACTIVE' },

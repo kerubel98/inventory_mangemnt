@@ -12,6 +12,13 @@ import {
 } from '../src/payment/parsers.ts';
 import { PaymentIntegrationService } from '../src/payment/integrations.ts';
 import { InsightService } from '../src/operations/operations.ts';
+import {
+  AskedItemListener,
+  ConversionService,
+  EasGateSubscriber,
+  PromoVoucherService,
+  SecurityFusionService,
+} from '../src/analytics/traffic_v2.ts';
 import { createHttpHandler } from '../src/server.ts';
 
 const JPEG_HEADER = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
@@ -576,6 +583,172 @@ describe('EIMPS Class Acceptance Criteria Suites', () => {
         else process.env.NODE_ENV = prevNodeEnv;
         if (prevSecret !== undefined) process.env.EIMPS_AUTH_SECRET = prevSecret;
       }
+    } finally {
+      server.close();
+    }
+  });
+
+  it('AC-TRF-01 & AC-V2-01..06: Edge Traffic Conversion, Privacy Guard, PluginEventBus/EAS, SecurityFusion, Audio Opt-In, Delivery & Promo Ledger', async () => {
+    const ctx = createEimpsContext({
+      seedDemo: true,
+      externalLookup: async (_cfg, q) => q.transactionRef === 'TB888222',
+    });
+    const easSub = new EasGateSubscriber();
+    easSub.attach(ctx.eventBus);
+
+    // Register & login Cashier + Merchant over HTTP for live Slice 8 endpoints
+    ctx.auth.registerCredential('merchant-1', 'MERCHANT', 'merchant-pass');
+    ctx.auth.registerCredential('cashier-selam', 'CASHIER', 'cashier-pass');
+    const server = createServer(createHttpHandler(ctx));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') throw new Error('Expected port');
+      const base = `http://127.0.0.1:${addr.port}`;
+
+      const login = async (userId: string, role: string, password: string) => {
+        const res = await fetch(`${base}/api/v1/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId, role, password }),
+        });
+        return ((await res.json()) as { token: string }).token;
+      };
+      const merchantHeaders = {
+        Authorization: `Bearer ${await login('merchant-1', 'MERCHANT', 'merchant-pass')}`,
+        'Content-Type': 'application/json',
+      };
+      const cashierHeaders = {
+        Authorization: `Bearer ${await login('cashier-selam', 'CASHIER', 'cashier-pass')}`,
+        'Content-Type': 'application/json',
+      };
+
+      // Privacy guard rejects faceImage & customerPhone (AC-TRF-01)
+      assert.equal(
+        (
+          await fetch(`${base}/api/v1/traffic/events`, {
+            method: 'POST',
+            headers: cashierHeaders,
+            body: JSON.stringify({ shopId: 'shop-bole-01', direction: 'in', faceImage: 'base64...' }),
+          })
+        ).status,
+        400
+      );
+      assert.equal(
+        (
+          await fetch(`${base}/api/v1/traffic/events`, {
+            method: 'POST',
+            headers: cashierHeaders,
+            body: JSON.stringify({ shopId: 'shop-bole-01', direction: 'in', customerPhone: '+251911000000' }),
+          })
+        ).status,
+        400
+      );
+      assert.equal(
+        (
+          await fetch(`${base}/api/v1/traffic/events`, {
+            method: 'POST',
+            headers: cashierHeaders,
+            body: JSON.stringify({ shopId: 'shop-bole-01', direction: 'in', observedAt: 'not-a-date' }),
+          })
+        ).status,
+        400
+      );
+
+      // Group clustering + idempotent retry (2 events within 1s = group 1; +1 event 10s later = group 2)
+      const postTraffic = (body: Record<string, unknown>, key: string) =>
+        fetch(`${base}/api/v1/traffic/events`, {
+          method: 'POST',
+          headers: { ...cashierHeaders, 'Idempotency-Key': key },
+          body: JSON.stringify(body),
+        });
+      assert.equal((await postTraffic({ shopId: 'shop-bole-01', direction: 'in', observedAt: '2026-12-10T10:00:00Z' }, 'trf-1')).status, 201);
+      assert.equal((await postTraffic({ shopId: 'shop-bole-01', direction: 'in', observedAt: '2026-12-10T10:00:00Z' }, 'trf-1')).status, 201); // deduped
+      assert.equal((await postTraffic({ shopId: 'shop-bole-01', direction: 'in', observedAt: '2026-12-10T10:00:01Z' }, 'trf-2')).status, 201);
+      assert.equal((await postTraffic({ shopId: 'shop-bole-01', direction: 'in', observedAt: '2026-12-10T10:00:11Z' }, 'trf-3')).status, 201);
+      assert.equal((await postTraffic({ shopId: 'shop-bole-01', direction: 'out', observedAt: '2026-12-10T10:05:00Z' }, 'trf-4')).status, 201);
+
+      // Post 1 completed sale + keep 1 draft sale (draft excluded from paid) + verify EasGateSubscriber
+      const draftOrder = ctx.sales.createOrder({ shopId: 'shop-bole-01', cashierId: 'cashier-selam', idempotencyKey: 'trf-draft' });
+      assert.equal(draftOrder.status, 'draft');
+
+      const paidOrder = ctx.sales.createOrder({ shopId: 'shop-bole-01', cashierId: 'cashier-selam', idempotencyKey: 'trf-paid' });
+      ctx.sales.addLine(paidOrder.id, 'item-coffee-500', 1, CASHIER); // 480 + 72 VAT + 9.60 fee + 1.44 fee VAT = 563.04 ETB
+      assert.equal(paidOrder.grandTotal.santim, 56304);
+      const smsOk =
+        'Dear Sara, You have received ETB 563.04 from 0911445566 on 10/12/2026 13:10 via telebirr to account 251911000001. Transaction number: TB888222.';
+      const capPaid = await ctx.sales.captureReceiptOrSms({
+        saleId: paidOrder.id,
+        actor: CASHIER,
+        imageBytes: JPEG_HEADER,
+        perceptualHash: '5555666677778888',
+        captureMode: 'SMS_MESSAGE',
+        rawOcrText: smsOk,
+        ocrConfidence: 0.96,
+        now: new Date('2026-12-10T10:12:00Z'),
+      });
+      assert.deepEqual(capPaid.payment.reasons, []);
+      await ctx.sales.post(paidOrder.id, 'post-trf-paid', CASHIER);
+      assert.deepEqual(easSub.deactivatedTags, ['COF-YIRG-500']);
+
+      // Cashier blocked (403) from analytics; Merchant sees clustered conversion + peak UTC+3 hour (13:00)
+      assert.equal((await fetch(`${base}/api/v1/analytics/traffic?shopId=shop-bole-01`, { headers: cashierHeaders })).status, 403);
+      const analyticsRes = await fetch(`${base}/api/v1/analytics/traffic?shopId=shop-bole-01`, { headers: merchantHeaders });
+      assert.equal(analyticsRes.status, 200);
+      const report = (await analyticsRes.json()) as ReturnType<typeof ConversionService.build>;
+      assert.equal(report.rawEntries, 3);
+      assert.equal(report.estimatedGroups, 2);
+      assert.equal(report.currentlyInside, 2);
+      assert.equal(report.paid, 1);
+      assert.equal(report.buyers, 1);
+      assert.equal(report.abandoned, 1);
+      assert.equal(report.conversionRate, 0.5);
+      assert.equal(report.peakHourUtcPlus3, '13:00');
+
+      // SecurityFusionService (AC-V2)
+      const fusion = new SecurityFusionService();
+      const t0 = new Date('2026-12-10T10:20:00Z');
+      const t1 = new Date('2026-12-10T10:20:04Z');
+      const highAlert = fusion.correlate(
+        'shop-bole-01',
+        [
+          { source: 'EasTagDetector', at: t0 },
+          { source: 'WeightDoorDetector', at: t1, hasWeightIncrease: true },
+        ],
+        false
+      );
+      assert.equal(highAlert?.confidence, 'HIGH');
+      assert.equal(fusion.correlate('shop-bole-01', [{ source: 'EasTagDetector', at: t0 }], false)?.confidence, 'LOW');
+      assert.equal(fusion.correlate('shop-bole-01', [{ source: 'EasTagDetector', at: t0 }], true), null);
+
+      // AskedItemListener privacy opt-in (AC-V2)
+      assert.throws(() => new AskedItemListener(false).startStream({}), /FEATURE_DISABLED/);
+      assert.deepEqual(new AskedItemListener(true).startStream({ transcriptHint: 'Buna' }), {
+        accepted: true,
+        storedRawAudio: false,
+      });
+
+      // DeliveryService FEFO stock reservation, dispatch deduction & cancel release (AC-V2 / AUD-S8-002)
+      const onHandBeforeDelivery = ctx.inventory.getTotalOnHand('shop-bole-01', 'item-coffee-500');
+      assert.throws(() => ctx.deliveries.accept('item-coffee-500', 1000, 'shop-bole-01'), /INSUFFICIENT_STOCK/);
+      const d1 = ctx.deliveries.accept('item-coffee-500', 2, 'shop-bole-01');
+      const d2 = ctx.deliveries.accept('item-coffee-500', 1, 'shop-bole-01');
+      assert.equal(ctx.deliveries.getReserved('item-coffee-500', 'shop-bole-01'), 3);
+      assert.equal(ctx.deliveries.dispatch(d1.id, 'cashier-selam').status, 'dispatched');
+      assert.equal(ctx.inventory.getTotalOnHand('shop-bole-01', 'item-coffee-500'), onHandBeforeDelivery - 2);
+      assert.equal(ctx.deliveries.getReserved('item-coffee-500', 'shop-bole-01'), 1);
+      assert.equal(ctx.deliveries.cancel(d2.id).status, 'cancelled');
+      assert.equal(ctx.inventory.getTotalOnHand('shop-bole-01', 'item-coffee-500'), onHandBeforeDelivery - 2);
+      assert.equal(ctx.deliveries.getReserved('item-coffee-500', 'shop-bole-01'), 0);
+
+      // PromoVoucherService single-use + balanced Discounts ledger (AC-V2)
+      const promo = new PromoVoucherService(ctx.ledger);
+      promo.issue('ETHIO20', Money.fromEtb(20), 1);
+      const redeemed = promo.redeem('ETHIO20', Money.fromEtb(100), paidOrder.id);
+      assert.equal(redeemed.discount.santim, 2000);
+      assert.equal(redeemed.discountedTotal.santim, 8000);
+      assert.throws(() => promo.redeem('ETHIO20', Money.fromEtb(100), paidOrder.id), /VOUCHER_ALREADY_REDEEMED/);
+      assert.equal(ctx.ledger.twoWayTrialBalance().isBalanced, true);
     } finally {
       server.close();
     }

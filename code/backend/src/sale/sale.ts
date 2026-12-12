@@ -15,6 +15,7 @@ import {
   type QrReceiptFields,
 } from '../payment/parsers.ts';
 import type { PostgresUnitOfWork } from '../infra/postgres_repo.ts';
+import type { PluginEventBus } from '../analytics/traffic_v2.ts';
 import {
   AmountRule,
   CompletenessRule,
@@ -106,6 +107,7 @@ export class SaleService {
   private readonly idempotency: IdempotencyStore;
   private readonly ocrWorker?: OcrWorkerClient;
   private readonly pgUnitOfWork?: PostgresUnitOfWork;
+  private readonly eventBus?: PluginEventBus;
   private readonly parserFactory = new ReceiptParserFactory();
   private readonly reconciler = new ReconciliationService(1.0);
   private readonly locks = new Set<string>();
@@ -121,6 +123,7 @@ export class SaleService {
     idempotency: IdempotencyStore;
     ocrWorker?: OcrWorkerClient;
     pgUnitOfWork?: PostgresUnitOfWork;
+    eventBus?: PluginEventBus;
   }) {
     this.catalog = deps.catalog;
     this.inventory = deps.inventory;
@@ -132,6 +135,7 @@ export class SaleService {
     this.idempotency = deps.idempotency;
     this.ocrWorker = deps.ocrWorker;
     this.pgUnitOfWork = deps.pgUnitOfWork;
+    this.eventBus = deps.eventBus;
   }
 
   createOrder(input: {
@@ -531,6 +535,13 @@ export class SaleService {
       sale.salesVoucher = salesVoucher;
       sale.payment.status = 'reconciled';
       sale.status = 'posted';
+
+      this.eventBus?.publish({
+        type: 'SalePosted',
+        shopId: sale.shopId,
+        saleId: sale.id,
+        tagIds: sale.lines.map((l) => l.sku),
+      });
 
       this.idempotency.save(`postSale:${idempotencyKey}`, { status: 200, body: sale, requestHash: reqHash });
       return sale;

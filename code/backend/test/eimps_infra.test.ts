@@ -455,9 +455,42 @@ describe('EIMPS PostgreSQL Unit-of-Work & OCR Worker Integration', () => {
     }
 
     const seedSql = readFileSync(resolve(import.meta.dirname, '../../infra/postgres/seed.sql'), 'utf8');
-    for (const slug of ['m-addis-01', 'shop-bole-01', 'cat-grocery', 'item-coffee-500', 'item-teff-5kg']) {
+    for (const slug of ['m-addis-01', 'shop-bole-01', 'cat-grocery', 'item-coffee-500', 'item-teff-5kg', 'batch-yg-12', 'batch-tf-09']) {
       assert.ok(seedSql.includes(toPgUuid(slug)), `seed.sql missing deterministic UUID for ${slug}`);
     }
+
+    // AUD-CODE-010: Deterministic batch UUIDs across repeated boots + multi-batch stock_levels sum
+    const ctx2 = createEimpsContext({ seedDemo: true, pgPool: pool });
+    assert.deepEqual(
+      ctx2.inventory.batches.map((b) => b.id),
+      ['batch-yg-12', 'batch-tf-09']
+    );
+    const levelParams: unknown[][] = [];
+    const aggPool: PgPoolLike = {
+      connect: async () => ({
+        query: async <T = Record<string, unknown>>(sql: string, params: unknown[] = []) => {
+          if (sql.includes('INSERT INTO stock_levels')) levelParams.push(params);
+          return { rows: [] as T[], rowCount: 1 };
+        },
+        release: () => {},
+      }),
+    };
+    const aggRepo = new (await import('../src/infra/postgres_repo.ts')).PostgresRepository(aggPool);
+    await aggRepo.bootstrapSeedData({
+      merchants: [],
+      shops: [],
+      categories: [],
+      locations: [],
+      items: [],
+      memberships: [],
+      batches: [
+        { id: 'b1', shopId: 'shop-bole-01', itemId: 'item-coffee-500', locationId: 'loc-b02', batchNo: 'B1', expiryDate: null, receivedAt: '', quantityOnHand: 10, unitCost: Money.fromEtb(100) },
+        { id: 'b2', shopId: 'shop-bole-01', itemId: 'item-coffee-500', locationId: 'loc-b02', batchNo: 'B2', expiryDate: null, receivedAt: '', quantityOnHand: 15, unitCost: Money.fromEtb(100) },
+      ],
+    });
+    assert.equal(levelParams.length, 1);
+    assert.equal(levelParams[0][2], 25);
+
     const composeYml = readFileSync(resolve(import.meta.dirname, '../../docker-compose.yml'), 'utf8');
     assert.ok(composeYml.includes('02-seed.sql'));
     assert.ok(composeYml.includes('EIMPS_AUTH_SECRET'));

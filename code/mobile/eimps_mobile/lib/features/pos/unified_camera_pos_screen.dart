@@ -85,6 +85,32 @@ class _UnifiedCameraPosScreenState extends State<UnifiedCameraPosScreen> {
     });
   }
 
+  Future<void> _applyFeeAndTip({double? serviceFeeEtb, double? tipEtb}) async {
+    if (widget.cashierStatus != CashierMembershipStatus.active) return;
+    setState(() {
+      if (serviceFeeEtb != null) widget.order.serviceFee = Money.fromEtb(serviceFeeEtb);
+      if (tipEtb != null) widget.order.tipAmount = Money.fromEtb(tipEtb);
+      _scannerStatus = 'Updated Fees & Tips (${widget.order.grandTotal.toEtb()})';
+    });
+    widget.onOrderChanged();
+
+    if (widget.apiClient != null) {
+      try {
+        final saleId = await _ensureServerOrder();
+        await widget.apiClient!.updateFeesAndTip(
+          saleId: saleId,
+          serviceFeeEtb: serviceFeeEtb,
+          tipEtb: tipEtb,
+          idempotencyKey: 'fees-$saleId-${serviceFeeEtb ?? 0}-${tipEtb ?? 0}',
+        );
+      } catch (err) {
+        if (mounted) {
+          setState(() => _scannerStatus = 'Fee/Tip sync error: $err');
+        }
+      }
+    }
+  }
+
   Future<void> _scanCatalogItem(CatalogItem item) async {
     if (widget.cashierStatus != CashierMembershipStatus.active) return;
     final route = QrRouter.route(item.qrPayload);
@@ -256,12 +282,12 @@ class _UnifiedCameraPosScreenState extends State<UnifiedCameraPosScreen> {
                   children: [
                     ActionChip(
                       label: const Text('+ Service Fee 20 ETB'),
-                      onPressed: () => setState(() => widget.order.serviceFee = Money.fromEtb(20)),
+                      onPressed: () => _applyFeeAndTip(serviceFeeEtb: 20),
                     ),
                     const SizedBox(width: 8),
                     ActionChip(
                       label: const Text('+ Tip 50 ETB'),
-                      onPressed: () => setState(() => widget.order.tipAmount = Money.fromEtb(50)),
+                      onPressed: () => _applyFeeAndTip(tipEtb: 50),
                     ),
                   ],
                 ),

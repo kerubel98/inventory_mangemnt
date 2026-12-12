@@ -12,6 +12,13 @@ import { QrRouter } from './qr/qr_router.ts';
 import { SandboxEInvoiceAdapter, TaxService, VoucherService } from './voucher/voucher.ts';
 import { SaleService } from './sale/sale.ts';
 import { OperationsService } from './operations/operations.ts';
+import {
+  DeliveryService,
+  EdgeAiPeopleCounter,
+  PluginEventBus,
+  PromoVoucherService,
+  SecurityFusionService,
+} from './analytics/traffic_v2.ts';
 
 export interface EimpsContext {
   audit: AuditStore;
@@ -29,6 +36,11 @@ export interface EimpsContext {
   tax: TaxService;
   sales: SaleService;
   operations: OperationsService;
+  peopleCounter: EdgeAiPeopleCounter;
+  eventBus: PluginEventBus;
+  securityFusion: SecurityFusionService;
+  deliveries: DeliveryService;
+  promoVouchers: PromoVoucherService;
   ocrWorker?: OcrWorkerClient;
   pgPool?: PgPoolLike;
   pgUnitOfWork?: PostgresUnitOfWork;
@@ -61,6 +73,11 @@ export function createEimpsContext(options?: {
   const pgPool = options?.pgPool ?? (dbUrl ? createPgPool(dbUrl) : undefined);
   const pgUnitOfWork = pgPool ? new PostgresUnitOfWork(pgPool) : undefined;
   const pgRepo = pgPool ? new PostgresRepository(pgPool) : undefined;
+  const peopleCounter = new EdgeAiPeopleCounter();
+  const eventBus = new PluginEventBus();
+  const securityFusion = new SecurityFusionService();
+  const deliveries = new DeliveryService(inventory);
+  const promoVouchers = new PromoVoucherService(ledger);
   const sales = new SaleService({
     catalog,
     inventory,
@@ -72,6 +89,7 @@ export function createEimpsContext(options?: {
     idempotency,
     ocrWorker,
     pgUnitOfWork,
+    eventBus,
   });
   const operations = new OperationsService(audit);
 
@@ -121,6 +139,7 @@ export function createEimpsContext(options?: {
     });
 
     inventory.receiveBatch({
+      id: 'batch-yg-12',
       shopId: shop.id,
       itemId: coffee.id,
       locationId: loc1.id,
@@ -131,6 +150,7 @@ export function createEimpsContext(options?: {
       actor: owner,
     });
     inventory.receiveBatch({
+      id: 'batch-tf-09',
       shopId: shop.id,
       itemId: teff.id,
       locationId: loc2.id,
@@ -203,6 +223,11 @@ export function createEimpsContext(options?: {
     tax,
     sales,
     operations,
+    peopleCounter,
+    eventBus,
+    securityFusion,
+    deliveries,
+    promoVouchers,
     ocrWorker,
     pgPool,
     pgUnitOfWork,

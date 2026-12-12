@@ -151,9 +151,13 @@ class OrderDraft {
   FinancialVoucher? voucher;
   bool promptRegisterItems = false;
 
+  /// Integer basis-points calculation matching backend Money.applyBps (zero float math).
+  static int _applyBps(int santim, int bps) => (santim * bps + 5000) ~/ 10000;
+
   Money get itemsSubtotal => Money(lines.fold(0, (s, l) => s + l.lineTotal.santim));
-  Money get vatTotal => Money((itemsSubtotal.santim * 0.15).round());
-  Money get grandTotal => itemsSubtotal + vatTotal + serviceFee + tipAmount;
+  Money get vatTotal => Money(_applyBps(itemsSubtotal.santim, 1500));
+  Money get serviceFeeVat => Money(_applyBps(serviceFee.santim, 1500));
+  Money get grandTotal => itemsSubtotal + vatTotal + serviceFee + serviceFeeVat + tipAmount;
 
   void captureVoucher(FinancialVoucher v) {
     voucher = v;

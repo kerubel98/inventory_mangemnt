@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "rewriteRelativeImportExtensions": true,
+    "jsx": "react-jsx",
+    "strict": true,
+    "skipLibCheck": true,
+    "outDir": "dist-test",
+    "noEmit": false
+  },
+  "include": [
+    "src/api.ts",
+    "src/interfaces.tsx",
+    "src/datastore.tsx",
+    "src/components/index.ts",
+    "src/components/**/*.tsx",
+    "test/**/*"
+  ]
+}

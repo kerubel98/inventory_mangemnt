@@ -26,7 +26,7 @@ export function Badge({ tone = 'sky', children }: { tone?: BadgeTone; children: 
 
 export type CardTone = 'default' | 'mint' | 'warm';
 
-export function Card({
+function CardBase({
   tone = 'default',
   style,
   className = '',
@@ -45,7 +45,9 @@ export function Card({
   );
 }
 
-export function KpiCard({
+export const Card = withErrorBoundary(CardBase, 'Card');
+
+function KpiCardBase({
   label,
   value,
   badgeText,
@@ -68,6 +70,8 @@ export function KpiCard({
     </Card>
   );
 }
+
+export const KpiCard = withErrorBoundary(KpiCardBase, 'KpiCard');
 
 export interface TableColumn<T> {
   key: string;

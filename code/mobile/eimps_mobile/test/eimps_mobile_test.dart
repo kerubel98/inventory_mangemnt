@@ -109,4 +109,71 @@ void main() {
     expect(client.offlineQueue.isEmpty, true);
     expect(seenKeys, ['idem-mob-1']);
   });
+
+  testWidgets('AC-CSH-01 & AC-SALE-03: Register to Merchant, Cashier Sign In stores Bearer token, and Fees/Tips chips call PATCH fees-tips', (tester) async {
+    final ops = <PendingSyncOperation>[];
+    final client = EimpsApiClient(
+      baseUrl: 'http://localhost:8080',
+      actorId: 'cashier-selam',
+      actorRole: 'CASHIER',
+      transport: (op) async {
+        ops.add(op);
+        if (op.path == '/api/v1/auth/login') {
+          return {'token': 'jwt-cashier-123'};
+        }
+        if (op.path == '/api/v1/sales') {
+          return {'id': 'srv-ord-77', 'status': 'draft'};
+        }
+        return {'ok': true};
+      },
+    );
+
+    await tester.pumpWidget(EimpsMobileApp(apiClient: client));
+
+    await tester.tap(find.text('Register to Merchant'));
+    await tester.pumpAndSettle();
+    expect(ops.last.path, '/api/v1/cashiers/register');
+    expect(ops.last.body['merchantCodeOrId'], 'ADDIS01');
+    expect((ops.last.body['pin'] as String).length >= 4, true);
+
+    await tester.tap(find.text('Cashier Sign In'));
+    await tester.pumpAndSettle();
+    expect(ops.last.path, '/api/v1/auth/login');
+    expect(client.authToken, 'jwt-cashier-123');
+
+    await tester.tap(find.text('Simulate Merchant Activation'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Scan COF-YIRG-500'));
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(find.text('+ Service Fee 20 ETB'), 200);
+    await tester.tap(find.text('+ Service Fee 20 ETB'));
+    await tester.pumpAndSettle();
+    expect(ops.last.method, 'PATCH');
+    expect(ops.last.path, '/api/v1/sales/srv-ord-77/fees-tips');
+    expect(ops.last.body['serviceFeeEtb'], 20.0);
+
+    await tester.tap(find.text('+ Tip 50 ETB'));
+    await tester.pumpAndSettle();
+    expect(ops.last.method, 'PATCH');
+    expect(ops.last.path, '/api/v1/sales/srv-ord-77/fees-tips');
+    expect(ops.last.body['tipEtb'], 50.0);
+    // 480 + 72 item VAT + 20 fee + 3 serviceFeeVat (15%) + 50 tip = ETB 625.00 (matches server SaleService)
+    expect(find.text('ETB 625.00'), findsOneWidget);
+  });
+
+  testWidgets('AUD-S8-003: CashierRegisterScreen handles login failure inline without crashing', (tester) async {
+    final failClient = EimpsApiClient(
+      baseUrl: 'http://localhost:8080',
+      actorId: 'cashier-selam',
+      actorRole: 'CASHIER',
+      transport: (_) async => throw const HttpException('HTTP 401: INVALID_CREDENTIALS'),
+    );
+
+    await tester.pumpWidget(EimpsMobileApp(apiClient: failClient));
+    await tester.tap(find.text('Cashier Sign In'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Sign-in failed:'), findsOneWidget);
+  });
 }

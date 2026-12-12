@@ -42,6 +42,7 @@ class EimpsApiClient {
     required String shopId,
     required String fullName,
     required String phone,
+    String? pin,
   }) {
     return _sendJson(
       method: 'POST',
@@ -53,9 +54,30 @@ class EimpsApiClient {
         'fullName': fullName,
         'phone': phone,
         'deviceId': deviceId,
+        if (pin != null && pin.isNotEmpty) 'pin': pin,
       },
       idempotencyKey: 'reg-$actorId-$deviceId',
     );
+  }
+
+  /// Authenticates the registered Cashier against POST /api/v1/auth/login and stores the Bearer token.
+  Future<Map<String, dynamic>> loginCashier({required String pin}) async {
+    final res = await _sendJson(
+      method: 'POST',
+      path: '/api/v1/auth/login',
+      body: {
+        'userId': actorId,
+        'role': actorRole,
+        'password': pin,
+        'deviceId': deviceId,
+      },
+      idempotencyKey: 'login-$actorId-$deviceId',
+    );
+    final token = res['token'] as String?;
+    if (token != null && token.isNotEmpty) {
+      authToken = token;
+    }
+    return res;
   }
 
   Future<Map<String, dynamic>> createOrder({
@@ -107,6 +129,24 @@ class EimpsApiClient {
       method: 'POST',
       path: '/api/v1/sales/$saleId/lines',
       body: {'itemId': itemId, 'quantity': quantity},
+      idempotencyKey: idempotencyKey,
+    );
+  }
+
+  /// Persists Cashier-configured service fee and staff tip on a draft/reconciled sale.
+  Future<Map<String, dynamic>> updateFeesAndTip({
+    required String saleId,
+    double? serviceFeeEtb,
+    double? tipEtb,
+    required String idempotencyKey,
+  }) {
+    return _sendJson(
+      method: 'PATCH',
+      path: '/api/v1/sales/$saleId/fees-tips',
+      body: {
+        if (serviceFeeEtb != null) 'serviceFeeEtb': serviceFeeEtb,
+        if (tipEtb != null) 'tipEtb': tipEtb,
+      },
       idempotencyKey: idempotencyKey,
     );
   }

@@ -488,18 +488,30 @@ export class PostgresRepository {
           ]
         );
       }
+      const levelTotals = new Map<string, { itemUuid: string; locUuid: string; qty: number }>();
       for (const b of seed.batches) {
         const itemUuid = toPgUuid(b.itemId);
         const locUuid = toPgUuid(b.locationId);
+        const key = `${itemUuid}:${locUuid}`;
+        const prev = levelTotals.get(key);
+        if (prev) {
+          prev.qty += b.quantityOnHand;
+        } else {
+          levelTotals.set(key, { itemUuid, locUuid, qty: b.quantityOnHand });
+        }
+      }
+      for (const lvl of levelTotals.values()) {
         await client.query(
           `INSERT INTO stock_levels (item_id, location_id, quantity, reorder_level)
            VALUES ($1, $2, $3, 5) ON CONFLICT (item_id, location_id) DO NOTHING`,
-          [itemUuid, locUuid, b.quantityOnHand]
+          [lvl.itemUuid, lvl.locUuid, lvl.qty]
         );
+      }
+      for (const b of seed.batches) {
         await client.query(
           `INSERT INTO stock_batches (id, item_id, location_id, batch_no, expiry_date, quantity_on_hand, unit_cost_santim)
            VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (id) DO NOTHING`,
-          [toPgUuid(b.id), itemUuid, locUuid, b.batchNo, b.expiryDate, b.quantityOnHand, b.unitCost.santim]
+          [toPgUuid(b.id), toPgUuid(b.itemId), toPgUuid(b.locationId), b.batchNo, b.expiryDate, b.quantityOnHand, b.unitCost.santim]
         );
       }
       for (const m of seed.memberships) {
