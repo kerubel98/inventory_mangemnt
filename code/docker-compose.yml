@@ -1,0 +1,206 @@
+services:
+  nginx-lb:
+    image: nginx:1.27-alpine
+    container_name: eimps-nginx-lb
+    ports:
+      - "8080:80"
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./web-admin/dist:/usr/share/nginx/html:ro
+    depends_on:
+      api-1:
+        condition: service_healthy
+      api-2:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/health/live || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+
+  api-1:
+    image: node:24-alpine
+    container_name: eimps-api-1
+    working_dir: /app
+    command: ["node", "src/server.ts"]
+    volumes:
+      - ./backend:/app
+    environment:
+      PORT: "8000"
+      INSTANCE_ID: "api-1"
+      DATABASE_URL: "postgres://eimps:eimps_dev_pass@pgbouncer:6432/eimps"
+      READ_REPLICA_URL: "postgres://eimps:eimps_dev_pass@postgres-replica:5432/eimps"
+      REDIS_URL: "redis://redis:6379"
+      MINIO_ENDPOINT: "http://minio:9000"
+      OCR_WORKER_URL: "http://ocr-worker:8100"
+      EIMPS_CREDENTIAL_KEY: "${EIMPS_CREDENTIAL_KEY:-dev-32-byte-aes-key-for-local-ha!}"
+      EIMPS_QR_HMAC_KEY: "${EIMPS_QR_HMAC_KEY:-dev-qr-hmac-secret-local-ha}"
+      EIMPS_AUTH_SECRET: "${EIMPS_AUTH_SECRET:-dev-eimps-compose-hmac-signing-key-2026}"
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      ocr-worker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/health/ready || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  api-2:
+    image: node:24-alpine
+    container_name: eimps-api-2
+    working_dir: /app
+    command: ["node", "src/server.ts"]
+    volumes:
+      - ./backend:/app
+    environment:
+      PORT: "8000"
+      INSTANCE_ID: "api-2"
+      DATABASE_URL: "postgres://eimps:eimps_dev_pass@pgbouncer:6432/eimps"
+      READ_REPLICA_URL: "postgres://eimps:eimps_dev_pass@postgres-replica:5432/eimps"
+      REDIS_URL: "redis://redis:6379"
+      MINIO_ENDPOINT: "http://minio:9000"
+      OCR_WORKER_URL: "http://ocr-worker:8100"
+      EIMPS_CREDENTIAL_KEY: "${EIMPS_CREDENTIAL_KEY:-dev-32-byte-aes-key-for-local-ha!}"
+      EIMPS_QR_HMAC_KEY: "${EIMPS_QR_HMAC_KEY:-dev-qr-hmac-secret-local-ha}"
+      EIMPS_AUTH_SECRET: "${EIMPS_AUTH_SECRET:-dev-eimps-compose-hmac-signing-key-2026}"
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      ocr-worker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/health/ready || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  ocr-worker:
+    build:
+      context: ./ocr-worker
+    container_name: eimps-ocr-worker
+    environment:
+      PORT: "8100"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health/ready')\""]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  pgbouncer:
+    image: edoburu/pgbouncer:1.22.1
+    container_name: eimps-pgbouncer
+    environment:
+      DB_USER: "eimps"
+      DB_PASSWORD: "eimps_dev_pass"
+      DB_HOST: "postgres-primary"
+      DB_NAME: "eimps"
+      POOL_MODE: "transaction"
+      MAX_CLIENT_CONN: "500"
+      DEFAULT_POOL_SIZE: "40"
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U eimps || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  postgres-primary:
+    image: postgres:16-alpine
+    container_name: eimps-postgres-primary
+    environment:
+      POSTGRES_USER: "eimps"
+      POSTGRES_PASSWORD: "eimps_dev_pass"
+      POSTGRES_DB: "eimps"
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=replica"
+      - "-c"
+      - "max_wal_senders=4"
+      - "-c"
+      - "synchronous_commit=on"
+      - "-c"
+      - "fsync=on"
+      - "-c"
+      - "full_page_writes=on"
+    volumes:
+      - pg_primary_data:/var/lib/postgresql/data
+      - ./infra/postgres/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./infra/postgres/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eimps -d eimps"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  postgres-replica:
+    image: postgres:16-alpine
+    container_name: eimps-postgres-replica
+    environment:
+      POSTGRES_USER: "eimps"
+      POSTGRES_PASSWORD: "eimps_dev_pass"
+      POSTGRES_DB: "eimps"
+    volumes:
+      - pg_replica_data:/var/lib/postgresql/data
+      - ./infra/postgres/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eimps -d eimps"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: eimps-redis
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  minio:
+    image: minio/minio:RELEASE.2025-02-07T23-21-09Z
+    container_name: eimps-minio
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: "eimps_minio"
+      MINIO_ROOT_PASSWORD: "eimps_minio_secret"
+    ports:
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  pg_primary_data:
+  pg_replica_data:
+  redis_data:
+  minio_data:

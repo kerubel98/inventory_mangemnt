@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/api.ts","./src/datastore.tsx","./src/interfaces.tsx","./src/main.tsx","./src/components/index.ts","./src/components/sections/dashboardsections.tsx","./src/components/sections/layout.tsx","./src/components/ui/errorboundary.tsx","./src/components/ui/primitives.tsx","./src/hooks/usemerchantadminstate.ts"],"version":"5.7.3"}
